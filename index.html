@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Route Viewer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://api.mapbox.com/mapbox-gl-js/v3.37.0/mapbox-gl.css" rel="stylesheet" />
+  <script src="https://api.mapbox.com/mapbox-gl-js/v3.37.0/mapbox-gl.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, sans-serif; font-size: 13px; color: #222; }
+    #app { display: flex; height: 100%; }
+    #panel { width: 380px; flex-shrink: 0; overflow-y: auto; padding: 12px; background: #f7f7f8; border-right: 1px solid #ddd; }
+    #map { flex: 1; position: relative; }
+    #map-placeholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #888; }
+    h1 { font-size: 16px; margin: 0 0 12px; }
+    label { display: block; font-weight: 600; margin: 10px 0 4px; }
+    input[type=text], textarea, select { width: 100%; padding: 6px 8px; border: 1px solid #ccc; border-radius: 4px; font: inherit; background: #fff; }
+    textarea { font-family: ui-monospace, Menlo, monospace; font-size: 12px; min-height: 90px; resize: vertical; }
+    button { padding: 6px 10px; border: 1px solid #bbb; border-radius: 4px; background: #fff; cursor: pointer; font: inherit; }
+    button:hover { background: #eee; }
+    button.primary { background: #4264fb; border-color: #4264fb; color: #fff; }
+    button.primary:hover { background: #314ccd; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    .row > .grow { flex: 1; }
+    .section { margin-top: 16px; padding-top: 12px; border-top: 1px solid #ddd; }
+    .segmented { display: inline-flex; border: 1px solid #bbb; border-radius: 4px; overflow: hidden; }
+    .segmented button { border: none; border-radius: 0; }
+    .segmented button + button { border-left: 1px solid #bbb; }
+    .segmented button.active { background: #4264fb; color: #fff; }
+    .line-card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 8px; margin-top: 10px; }
+    .line-card .head { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .line-card .head input[type=color] { width: 32px; height: 28px; padding: 0; border: 1px solid #ccc; border-radius: 4px; }
+    .line-card .head select { width: auto; }
+    .line-card .head .name { font-weight: 600; flex: 1; }
+    .status { margin-top: 4px; font-size: 12px; color: #666; min-height: 1em; }
+    .status.error { color: #c62828; }
+    .hint { color: #777; font-size: 12px; margin-top: 4px; }
+    input[type=range] { margin: 0; }
+    .opacity-value { width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: #555; font-size: 12px; }
+    .swatch { width: 28px; height: 24px; padding: 0; border: 1px solid #ccc; border-radius: 4px; }
+    .line-card .opacity-row { margin-bottom: 6px; color: #555; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="panel">
+    <h1>Route Viewer</h1>
+
+    <label for="token">Mapbox Access Token</label>
+    <input id="token" type="text" placeholder="pk.xxxx" autocomplete="off" spellcheck="false" />
+    <div id="storage-status" class="hint">All inputs are saved in this browser only.</div>
+
+    <label for="style-preset">Style</label>
+    <select id="style-preset">
+      <option value="mapbox/standard">Standard</option>
+      <option value="mapbox/standard-satellite">Standard Satellite</option>
+      <option value="mapbox/streets-v12">Streets v12</option>
+      <option value="mapbox/light-v11">Light v11</option>
+      <option value="mapbox/navigation-day-v1">Navigation Day v1</option>
+      <option value="mapbox/navigation-night-v1">Navigation Night v1</option>
+      <option value="">Custom…</option>
+    </select>
+    <input id="style" type="text" value="mapbox/standard" spellcheck="false" style="margin-top:6px" />
+    <div class="hint">e.g. mapbox/streets-v12, mapbox://styles/user/xxxx</div>
+
+    <div class="row" style="margin-top:10px">
+      <label style="margin:0" class="grow">Map language</label>
+      <div class="segmented" id="lang">
+        <button data-lang="en">English</button>
+        <button data-lang="ja">日本語</button>
+      </div>
+    </div>
+
+    <label for="basemap-opacity">Basemap opacity</label>
+    <div class="row">
+      <input id="basemap-opacity" type="range" min="0" max="1" step="0.05" value="1" class="grow" />
+      <span id="basemap-opacity-value" class="opacity-value">100%</span>
+      <input id="fade-color" type="color" value="#ffffff" title="Color the basemap fades toward" class="swatch" />
+    </div>
+
+    <div class="row" style="margin-top:12px">
+      <button id="apply" class="primary grow">Load / Update map</button>
+    </div>
+    <div id="map-status" class="status"></div>
+
+    <div class="section">
+      <div class="row">
+        <strong class="grow">Lines</strong>
+        <button id="fit-all">Fit all</button>
+        <button id="add-line">+ Add line</button>
+      </div>
+      <div id="lines"></div>
+    </div>
+  </div>
+  <div id="map"><div id="map-placeholder">Enter a token and a style, then click "Load / Update map"</div></div>
+</div>
+
+<script>
+  // ---------- Polyline decoding (Google encoded polyline algorithm) ----------
+  function decodePolyline(str, precision) {
+    const factor = Math.pow(10, precision);
+    const coords = [];
+    let index = 0, lat = 0, lng = 0;
+    while (index < str.length) {
+      for (const axis of [0, 1]) {
+        let result = 0, shift = 0, byte;
+        do {
+          if (index >= str.length) throw new Error('Invalid encoded polyline');
+          byte = str.charCodeAt(index++) - 63;
+          result |= (byte & 0x1f) << shift;
+          shift += 5;
+        } while (byte >= 0x20);
+        const delta = (result & 1) ? ~(result >> 1) : (result >> 1);
+        if (axis === 0) lat += delta; else lng += delta;
+      }
+      // GeoJSON order is [lng, lat]
+      coords.push([lng / factor, lat / factor]);
+    }
+    return coords;
+  }
+
+  // Accept polylines copied from JSON (wrapped in quotes with escaped backslashes)
+  function normalizePolylineText(text) {
+    let s = text.trim();
+    if (s.startsWith('"') && s.endsWith('"')) {
+      try { s = JSON.parse(s); } catch (_) { /* keep raw */ }
+    }
+    return s;
+  }
+
+  // ---------- Parse user input into a GeoJSON FeatureCollection ----------
+  function toFeatureCollection(obj) {
+    if (!obj || typeof obj !== 'object') throw new Error('Not a GeoJSON object');
+    if (obj.type === 'FeatureCollection') return obj;
+    if (obj.type === 'Feature') return { type: 'FeatureCollection', features: [obj] };
+    if (obj.coordinates || obj.type === 'GeometryCollection') {
+      return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: obj }] };
+    }
+    // Bare coordinate array [[lng, lat], ...]
+    if (Array.isArray(obj) && Array.isArray(obj[0])) {
+      return toFeatureCollection({ type: 'LineString', coordinates: obj });
+    }
+    throw new Error('Unsupported GeoJSON type: ' + obj.type);
+  }
+
+  function parseLine(text, format) {
+    if (!text.trim()) return null;
+    if (format === 'geojson') {
+      let obj;
+      try { obj = JSON.parse(text); } catch (e) { throw new Error('JSON parse error: ' + e.message); }
+      return toFeatureCollection(obj);
+    }
+    const precision = format === 'polyline6' ? 6 : 5;
+    const coords = decodePolyline(normalizePolylineText(text), precision);
+    if (coords.length < 2) throw new Error('Fewer than 2 coordinates');
+    return toFeatureCollection({ type: 'LineString', coordinates: coords });
+  }
+
+  // ---------- Bounds helpers ----------
+  function extendBounds(bounds, coords) {
+    if (typeof coords[0] === 'number') {
+      bounds.extend([coords[0], coords[1]]);
+    } else {
+      for (const c of coords) extendBounds(bounds, c);
+    }
+  }
+
+  function geometryBounds(geom, bounds) {
+    if (!geom) return;
+    if (geom.type === 'GeometryCollection') geom.geometries.forEach(g => geometryBounds(g, bounds));
+    else extendBounds(bounds, geom.coordinates);
+  }
+
+  function fcBounds(fc) {
+    const bounds = new mapboxgl.LngLatBounds();
+    for (const f of fc.features) geometryBounds(f.geometry, bounds);
+    return bounds.isEmpty() ? null : bounds;
+  }
+
+  function countVertices(fc) {
+    let n = 0;
+    const walk = c => { if (typeof c[0] === 'number') n++; else c.forEach(walk); };
+    const walkGeom = g => {
+      if (!g) return;
+      if (g.type === 'GeometryCollection') g.geometries.forEach(walkGeom);
+      else walk(g.coordinates);
+    };
+    fc.features.forEach(f => walkGeom(f.geometry));
+    return n;
+  }
+
+  // ---------- State ----------
+  const PALETTE = ['#e6194b', '#4264fb', '#3cb44b', '#f58231', '#911eb4', '#00a3a3', '#f032e6', '#808000'];
+  const STORAGE_KEY = 'route-viewer-state';
+  let map = null;
+  let currentToken = null;
+  // isStyleLoaded() is still false inside 'style.load' (sources/imports pending),
+  // so track readiness ourselves to allow re-adding layers right after a style swap.
+  let styleReady = false;
+  let mapLanguage = 'en';
+  let basemapOpacity = 1;
+  let fadeColor = '#ffffff';
+  const FADE_LAYER = 'basemap-fade';
+  let originalTextFields = {}; // layerId -> original text-field of classic styles
+  let nextId = 1;
+  const lines = []; // { id, name, color, format, text, data, error, el }
+
+  const tokenInput = document.getElementById('token');
+  const styleInput = document.getElementById('style');
+  const presetSelect = document.getElementById('style-preset');
+
+  function saveState() {
+    const state = {
+      token: tokenInput.value,
+      style: styleInput.value,
+      language: mapLanguage,
+      basemapOpacity,
+      fadeColor,
+      lines: lines.map(l => ({ name: l.name, color: l.color, opacity: l.opacity, format: l.format, text: l.text })),
+    };
+    const storageStatus = document.getElementById('storage-status');
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      storageStatus.textContent = 'All inputs are saved in this browser only.';
+      storageStatus.style.color = '';
+    } catch (e) {
+      // Storage can be blocked (e.g. sandboxed previews) or full
+      storageStatus.textContent = 'Inputs could not be saved: ' + e.message;
+      storageStatus.style.color = '#c62828';
+    }
+  }
+
+  function loadState() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || null; } catch (_) { return null; }
+  }
+
+  function normalizeStyle(input) {
+    const s = input.trim();
+    if (!s) return 'mapbox://styles/mapbox/standard';
+    if (/^(mapbox|https?):\/\//.test(s)) return s;
+    return 'mapbox://styles/' + s.replace(/^\/+/, '');
+  }
+
+  // Keep the preset dropdown in sync with the free-text style field
+  function syncPresetFromInput() {
+    const v = styleInput.value.trim().replace(/^mapbox:\/\/styles\//, '');
+    const match = [...presetSelect.options].find(o => o.value && o.value === v);
+    presetSelect.value = match ? match.value : '';
+  }
+
+  // ---------- Map language ----------
+  // Classic styles label with ["get", "name_en"]; swap it for name_ja (falling back to name).
+  function localizeExpression(expr, lang) {
+    if (!Array.isArray(expr)) return expr;
+    if (expr[0] === 'get' && expr[1] === 'name_en' && expr.length === 2) {
+      return lang === 'ja' ? ['coalesce', ['get', 'name_ja'], ['get', 'name']] : expr;
+    }
+    return expr.map(e => localizeExpression(e, lang));
+  }
+
+  function captureTextFields() {
+    originalTextFields = {};
+    const style = map.getStyle();
+    for (const layer of (style && style.layers) || []) {
+      if (layer.type !== 'symbol') continue;
+      const tf = layer.layout && layer.layout['text-field'];
+      if (tf && JSON.stringify(tf).includes('"name_en"')) originalTextFields[layer.id] = tf;
+    }
+  }
+
+  function applyLanguage() {
+    if (!map || !styleReady) return;
+    // Standard styles (and v3 localization in general) use the built-in language setting
+    if (typeof map.setLanguage === 'function') {
+      try { map.setLanguage(mapLanguage); } catch (e) { console.warn('setLanguage failed', e); }
+    }
+    // Classic styles: rewrite label expressions
+    for (const [id, tf] of Object.entries(originalTextFields)) {
+      if (!map.getLayer(id)) continue;
+      map.setLayoutProperty(id, 'text-field', localizeExpression(tf, mapLanguage));
+    }
+  }
+
+  function setLanguage(lang) {
+    mapLanguage = lang;
+    document.querySelectorAll('#lang button').forEach(b => b.classList.toggle('active', b.dataset.lang === lang));
+    applyLanguage();
+    saveState();
+  }
+
+  // ---------- Basemap opacity ----------
+  // A full-screen background layer drawn above the basemap and below the lines.
+  // Its opacity is (1 - basemapOpacity), which fades the basemap toward fadeColor.
+  function syncFadeLayer() {
+    if (!map || !styleReady) return;
+    if (!map.getLayer(FADE_LAYER)) {
+      // Insert below the first line layer so lines always stay on top
+      const firstLine = map.getStyle().layers.find(l => /^line-(glow|layer)-/.test(l.id));
+      map.addLayer({
+        id: FADE_LAYER, type: 'background',
+        paint: { 'background-color': fadeColor, 'background-opacity': 0, 'background-emissive-strength': 1 },
+      }, firstLine && firstLine.id);
+    }
+    map.setPaintProperty(FADE_LAYER, 'background-color', fadeColor);
+    map.setPaintProperty(FADE_LAYER, 'background-opacity', 1 - basemapOpacity);
+  }
+
+  // ---------- Map layers ----------
+  function sourceId(line) { return 'line-src-' + line.id; }
+  function layerIds(line) {
+    return { glow: 'line-glow-' + line.id, line: 'line-layer-' + line.id, point: 'line-point-' + line.id };
+  }
+
+  function removeFromMap(line) {
+    if (!map || !styleReady) return;
+    const ids = layerIds(line);
+    for (const id of [ids.point, ids.line, ids.glow]) if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(sourceId(line))) map.removeSource(sourceId(line));
+  }
+
+  function syncToMap(line) {
+    if (!map || !styleReady) return;
+    const ids = layerIds(line);
+    const srcId = sourceId(line);
+    if (!line.data) { removeFromMap(line); return; }
+
+    const src = map.getSource(srcId);
+    if (src) {
+      src.setData(line.data);
+    } else {
+      map.addSource(srcId, { type: 'geojson', data: line.data });
+      // Soft glow in the line color, drawn under the line.
+      map.addLayer({
+        id: ids.glow, type: 'line', source: srcId,
+        filter: ['in', ['geometry-type'], ['literal', ['LineString', 'MultiLineString', 'Polygon', 'MultiPolygon']]],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': line.color, 'line-width': 24, 'line-blur': 8, 'line-emissive-strength': 1 },
+      });
+      // The white edge is drawn with line-border-* (inside line-width), so no separate casing layer is needed.
+      // 7px width - 2 x 1.5px border = 4px colored core.
+      map.addLayer({
+        id: ids.line, type: 'line', source: srcId,
+        filter: ['in', ['geometry-type'], ['literal', ['LineString', 'MultiLineString', 'Polygon', 'MultiPolygon']]],
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': line.color, 'line-width': 7,
+          'line-border-width': 1.5, 'line-border-color': '#ffffff',
+          'line-emissive-strength': 1,
+        },
+      });
+      map.addLayer({
+        id: ids.point, type: 'circle', source: srcId,
+        filter: ['in', ['geometry-type'], ['literal', ['Point', 'MultiPoint']]],
+        paint: { 'circle-color': line.color, 'circle-radius': 5, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2, 'circle-emissive-strength': 1 },
+      });
+    }
+    map.setPaintProperty(ids.line, 'line-color', line.color);
+    map.setPaintProperty(ids.glow, 'line-color', line.color);
+    map.setPaintProperty(ids.glow, 'line-opacity', line.opacity);
+    map.setPaintProperty(ids.point, 'circle-color', line.color);
+    map.setPaintProperty(ids.line, 'line-opacity', line.opacity);
+    map.setPaintProperty(ids.point, 'circle-opacity', line.opacity);
+    map.setPaintProperty(ids.point, 'circle-stroke-opacity', line.opacity);
+  }
+
+  function syncAll() { lines.forEach(syncToMap); }
+
+  function fitTo(bounds) {
+    if (!map || !bounds) return;
+    map.fitBounds(bounds, { padding: 60, maxZoom: 17, duration: 800 });
+  }
+
+  // ---------- Map lifecycle ----------
+  function applyMap() {
+    const token = tokenInput.value.trim();
+    const style = normalizeStyle(styleInput.value);
+    const status = document.getElementById('map-status');
+    status.className = 'status';
+    saveState();
+
+    if (!token) {
+      status.textContent = 'Please enter an access token';
+      status.className = 'status error';
+      return;
+    }
+
+    if (map && token === currentToken) {
+      // Same token: just swap the style; lines are re-added on style.load
+      styleReady = false;
+      map.setStyle(style, { diff: false });
+      status.textContent = 'Style: ' + style;
+      return;
+    }
+
+    if (map) { map.remove(); map = null; }
+    document.getElementById('map-placeholder')?.remove();
+    mapboxgl.accessToken = token;
+    currentToken = token;
+    styleReady = false;
+
+    map = new mapboxgl.Map({
+      container: 'map',
+      style,
+      projection: 'mercator',
+      language: mapLanguage,
+      center: [139.767, 35.681],
+      zoom: 10,
+      hash: false,
+    });
+    map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+    map.addControl(new mapboxgl.ScaleControl(), 'bottom-left');
+
+    let firstLoad = true;
+    map.on('style.load', () => {
+      styleReady = true;
+      // Keep Mercator even if the style declares another projection
+      map.setProjection('mercator');
+      captureTextFields();
+      applyLanguage();
+      syncFadeLayer();
+      syncAll();
+      if (firstLoad) {
+        firstLoad = false;
+        fitAll();
+      }
+    });
+    map.on('error', e => {
+      status.textContent = 'Error: ' + (e.error?.message || e.message || e);
+      status.className = 'status error';
+    });
+    status.textContent = 'Style: ' + style;
+  }
+
+  function fitAll() {
+    if (typeof mapboxgl === 'undefined') return;
+    const bounds = new mapboxgl.LngLatBounds();
+    for (const l of lines) {
+      const b = l.data && fcBounds(l.data);
+      if (b) bounds.extend(b);
+    }
+    if (!bounds.isEmpty()) fitTo(bounds);
+  }
+
+  // ---------- Line cards ----------
+  function addLine(init = {}) {
+    const id = nextId++;
+    const line = {
+      id,
+      name: init.name || 'Line ' + id,
+      color: init.color || PALETTE[(id - 1) % PALETTE.length],
+      opacity: typeof init.opacity === 'number' ? init.opacity : 1,
+      format: init.format || 'geojson',
+      text: init.text || '',
+      data: null,
+      error: null,
+    };
+
+    const el = document.createElement('div');
+    el.className = 'line-card';
+    el.innerHTML = `
+      <div class="head">
+        <input type="color" title="Line color" />
+        <input type="text" class="name" />
+        <select title="Input format">
+          <option value="geojson">GeoJSON</option>
+          <option value="polyline">polyline (1e5)</option>
+          <option value="polyline6">polyline6 (1e6)</option>
+        </select>
+      </div>
+      <div class="row opacity-row">
+        <span>Opacity</span>
+        <input type="range" min="0" max="1" step="0.05" class="grow" />
+        <span class="opacity-value"></span>
+      </div>
+      <textarea spellcheck="false" placeholder="Paste GeoJSON or an encoded polyline"></textarea>
+      <div class="row" style="margin-top:6px">
+        <div class="status grow"></div>
+        <button data-act="fit">Fit</button>
+        <button data-act="remove" title="Remove">✕</button>
+      </div>`;
+    const [colorInput, nameInput] = el.querySelectorAll('.head input');
+    const formatSelect = el.querySelector('select');
+    const textarea = el.querySelector('textarea');
+    const status = el.querySelector('.status');
+    const opacityInput = el.querySelector('.opacity-row input');
+    const opacityValue = el.querySelector('.opacity-row .opacity-value');
+
+    opacityInput.value = line.opacity;
+    opacityValue.textContent = Math.round(line.opacity * 100) + '%';
+    opacityInput.addEventListener('input', () => {
+      line.opacity = parseFloat(opacityInput.value);
+      opacityValue.textContent = Math.round(line.opacity * 100) + '%';
+      syncToMap(line);
+      saveState();
+    });
+
+    colorInput.value = line.color;
+    nameInput.value = line.name;
+    formatSelect.value = line.format;
+    textarea.value = line.text;
+    line.el = el;
+
+    const reparse = () => {
+      try {
+        line.data = parseLine(line.text, line.format);
+        line.error = null;
+      } catch (e) {
+        line.data = null;
+        line.error = e.message;
+      }
+      if (line.error) {
+        status.textContent = line.error;
+        status.className = 'status grow error';
+      } else if (line.data) {
+        status.textContent = `${line.data.features.length} feature(s), ${countVertices(line.data)} vertices`;
+        status.className = 'status grow';
+      } else {
+        status.textContent = '';
+        status.className = 'status grow';
+      }
+      syncToMap(line);
+    };
+
+    let timer = null;
+    textarea.addEventListener('input', () => {
+      line.text = textarea.value;
+      // Auto-switch to GeoJSON when JSON-looking text is pasted
+      const t = line.text.trim();
+      if (line.format !== 'geojson' && (t.startsWith('{') || t.startsWith('['))) {
+        line.format = 'geojson';
+        formatSelect.value = 'geojson';
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => { reparse(); saveState(); }, 250);
+    });
+    formatSelect.addEventListener('change', () => { line.format = formatSelect.value; reparse(); saveState(); });
+    colorInput.addEventListener('input', () => { line.color = colorInput.value; syncToMap(line); saveState(); });
+    nameInput.addEventListener('input', () => { line.name = nameInput.value; saveState(); });
+    el.querySelector('[data-act=fit]').addEventListener('click', () => {
+      const b = line.data && typeof mapboxgl !== 'undefined' && fcBounds(line.data);
+      if (b) fitTo(b);
+    });
+    el.querySelector('[data-act=remove]').addEventListener('click', () => {
+      removeFromMap(line);
+      lines.splice(lines.indexOf(line), 1);
+      el.remove();
+      saveState();
+    });
+
+    lines.push(line);
+    document.getElementById('lines').appendChild(el);
+    reparse();
+    return line;
+  }
+
+  // ---------- Init ----------
+  document.getElementById('apply').addEventListener('click', applyMap);
+  document.getElementById('add-line').addEventListener('click', () => { addLine(); saveState(); });
+  document.getElementById('fit-all').addEventListener('click', fitAll);
+  for (const el of [tokenInput, styleInput]) {
+    el.addEventListener('keydown', e => { if (e.key === 'Enter') applyMap(); });
+  }
+  tokenInput.addEventListener('input', saveState);
+  styleInput.addEventListener('input', () => { syncPresetFromInput(); saveState(); });
+  presetSelect.addEventListener('change', () => {
+    if (!presetSelect.value) { styleInput.focus(); return; }
+    styleInput.value = presetSelect.value;
+    // Switch immediately when a map is already shown
+    if (map) applyMap(); else saveState();
+  });
+  document.querySelectorAll('#lang button').forEach(b => {
+    b.addEventListener('click', () => setLanguage(b.dataset.lang));
+  });
+
+  const basemapOpacityInput = document.getElementById('basemap-opacity');
+  const basemapOpacityValue = document.getElementById('basemap-opacity-value');
+  const fadeColorInput = document.getElementById('fade-color');
+  function setBasemapOpacity(value) {
+    basemapOpacity = value;
+    basemapOpacityInput.value = value;
+    basemapOpacityValue.textContent = Math.round(value * 100) + '%';
+    syncFadeLayer();
+  }
+  basemapOpacityInput.addEventListener('input', () => {
+    setBasemapOpacity(parseFloat(basemapOpacityInput.value));
+    saveState();
+  });
+  fadeColorInput.addEventListener('input', () => {
+    fadeColor = fadeColorInput.value;
+    syncFadeLayer();
+    saveState();
+  });
+
+  const saved = loadState();
+  if (saved) {
+    tokenInput.value = saved.token || '';
+    styleInput.value = saved.style || 'mapbox/standard';
+    mapLanguage = saved.language === 'ja' ? 'ja' : 'en';
+    if (typeof saved.basemapOpacity === 'number') setBasemapOpacity(saved.basemapOpacity);
+    if (saved.fadeColor) { fadeColor = saved.fadeColor; fadeColorInput.value = fadeColor; }
+    (saved.lines || []).forEach(l => addLine(l));
+  }
+  syncPresetFromInput();
+  setLanguage(mapLanguage);
+  if (lines.length === 0) addLine();
+  if (tokenInput.value.trim()) applyMap();
+</script>
+</body>
+</html>
